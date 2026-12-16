@@ -1,0 +1,147 @@
+name: Build macOS & Windows Releases
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build & runtime dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+          python -c "import docx, PySide6, lxml, PyInstaller; print('Windows dependencies imported cleanly.')"
+
+      - name: Run unit test suite
+        shell: pwsh
+        run: |
+          pytest -v
+
+      - name: Ensure application icons exist
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "windows/app_icon.ico")) {
+            python windows/generate_ico.py
+          }
+
+      - name: Build console-free GUI bundle with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean windows/vsb_vo_extractor.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist/VSB VO Extractor/VSB VO Extractor.exe")) {
+            throw "Expected dist/VSB VO Extractor/VSB VO Extractor.exe was not created."
+          }
+
+      - name: Compile Inno Setup 6 installer (VSB-VO-Extractor-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $iscc = $defaultPath
+            }
+          }
+          & $iscc "windows/installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist/VSB-VO-Extractor-Setup.exe")) {
+            throw "Expected dist/VSB-VO-Extractor-Setup.exe was not created."
+          }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VSB-VO-Extractor-Setup-Windows
+          path: dist/VSB-VO-Extractor-Setup.exe
+          retention-days: 30
+
+  build-macos:
+    runs-on: macos-latest
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build & runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+          python -c "import docx, PySide6, lxml, PyInstaller; print('macOS dependencies imported cleanly.')"
+
+      - name: Run unit test suite
+        run: |
+          pytest -v
+
+      - name: Build macOS .app bundle and ZIP
+        run: |
+          chmod +x build_mac.sh
+          ./build_mac.sh
+          test -d "dist/VSB VO Extractor.app"
+          test -f "dist/VSB-VO-Extractor-macOS.zip"
+
+      - name: Upload macOS ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VSB-VO-Extractor-macOS
+          path: dist/VSB-VO-Extractor-macOS.zip
+          retention-days: 30
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: VSB-VO-Extractor-Setup-Windows
+          path: release_assets
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: VSB-VO-Extractor-macOS
+          path: release_assets
+
+      - name: Publish GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release_assets/VSB-VO-Extractor-Setup.exe
+            release_assets/VSB-VO-Extractor-macOS.zip
+          generate_release_notes: true
