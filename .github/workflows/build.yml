@@ -83,7 +83,8 @@ jobs:
           retention-days: 30
 
   build-macos:
-    runs-on: macos-latest
+    # Use macos-15-intel to avoid GitHub Actions macOS arm64 runner queue timeouts
+    runs-on: macos-15-intel
     env:
       PYTHONUTF8: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
